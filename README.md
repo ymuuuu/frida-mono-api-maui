@@ -181,7 +181,6 @@ Not a bug:
   `frida-ex-nativefunction`, now inlined as `src/ex-native-function.js`.
 - [GoSecure](https://github.com/GoSecure) — `extra` branch additions consumed
   by the Xamarin tooling.
-- This standalone fork — [@ymuuuu](https://github.com/ymuuuu).
 
 ## License
 
