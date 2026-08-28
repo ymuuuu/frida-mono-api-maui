@@ -1,16 +1,20 @@
 import MonoApi from './mono-api'
 import MonoApiHelper from './mono-api-helper'
 
-// MonoDelegate object layout (ARM64 LP64, stable across mono/mono and dotnet/runtime
-// forks per src/mono/mono/metadata/object-internals.h):
-//   +0x00  MonoObject       header (vtable, sync)        // 0x10 bytes
-//   +0x10  void*            method_ptr (cached JIT entry, may be NULL pre-invoke)
-//   +0x18  void*            invoke_impl
-//   +0x20  MonoObject*      target (captured `this`, NULL for static)
-//   +0x28  MonoMethod*      method
-const DELEGATE_METHOD_PTR_OFFSET = 0x10
-const DELEGATE_TARGET_OFFSET     = 0x20
-const DELEGATE_METHOD_OFFSET     = 0x28
+// MonoDelegate layout, derived from Process.pointerSize: the MonoObject header is two
+// pointers wide, followed by one pointer-sized field each:
+//   header (2 * ps)  MonoObject header (vtable, sync)
+//   +0               method_ptr     (cached JIT entry, may be NULL pre-invoke)
+//   +1               invoke_impl
+//   +2               target         (captured `this`, NULL for static)
+//   +3               method
+// Field order confirmed at runtime on arm64 against .NET 9 Mono (libmonosgen-2.0.so) by
+// dumping System.Delegate field offsets via mono_class_get_fields + mono_field_get_offset;
+// matches struct _MonoDelegate in mono/metadata/object-internals.h (identical in mono/mono
+// main and dotnet/runtime release/9.0).
+const DELEGATE_METHOD_PTR_OFFSET = 2 * Process.pointerSize
+const DELEGATE_TARGET_OFFSET     = 4 * Process.pointerSize
+const DELEGATE_METHOD_OFFSET     = 5 * Process.pointerSize
 
 // Per-class cache of the <Callback>k__BackingField handle on
 // Xamarin.Android.Net.ServerCertificateCustomValidator (or whatever class wraps the
@@ -18,11 +22,11 @@ const DELEGATE_METHOD_OFFSET     = 0x28
 const _callbackFieldCache = new Map()
 
 const MonoApiMauiHelper = {
-  // Frida-17-native replacements for the broken MonoApiHelper.{ClassGetName,
-  // MethodGetName, FieldGetName} that still use the removed Memory.readUtf8String.
-  ClassGetName: mono_class => MonoApi.mono_class_get_name(mono_class).readUtf8String(),
-  MethodGetName: mono_method => MonoApi.mono_method_get_name(mono_method).readUtf8String(),
-  FieldGetName: mono_field => MonoApi.mono_field_get_name(mono_field).readUtf8String(),
+  // Convenience aliases onto the MonoApiHelper implementations, so callers
+  // holding only MonoApiMauiHelper do not need to import MonoApiHelper as well.
+  ClassGetName: MonoApiHelper.ClassGetName,
+  MethodGetName: MonoApiHelper.MethodGetName,
+  FieldGetName: MonoApiHelper.FieldGetName,
 
   // Managed-delegate introspection. `delegateInstance` is a MonoObject* whose
   // runtime class derives from MulticastDelegate (e.g. Func<...>, Action<...>).

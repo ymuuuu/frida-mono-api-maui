@@ -1,10 +1,21 @@
 import MonoApi from './mono-api'
 
-const rootDomain = MonoApi.mono_get_root_domain()
+// Lazily resolved root domain, fetched at call time rather than at import time.
+// At import the Mono module may be mapped while the root domain does not exist
+// yet (mono_jit_init has not run), and a NULL domain must not be cached.
+let cachedRootDomain = null
+const getRootDomain = () => {
+  if (cachedRootDomain === null) {
+    const domain = MonoApi.mono_get_root_domain()
+    if (!domain.isNull()) cachedRootDomain = domain
+    return domain
+  }
+  return cachedRootDomain
+}
 
 const MonoApiHelper = {
   AssemblyForeach: cb => {
-    return MonoApi.mono_assembly_foreach(MonoApi.mono_assembly_foreach.nativeCallback(cb), NULL)
+    MonoApi.mono_assembly_foreach(MonoApi.mono_assembly_foreach.nativeCallback(cb), NULL)
   },
   AssemblyLoadFromFull: (mono_image, filename, openStatusPtr, refonly) => {
     return MonoApi.mono_assembly_load_from_full(mono_image, Memory.allocUtf8String(filename), openStatusPtr, refonly)
@@ -50,9 +61,12 @@ const MonoApiHelper = {
   DomainGet: MonoApi.mono_domain_get,
   FieldGetFlags: MonoApi.mono_field_get_flags,
   FieldGetName: mono_field => MonoApi.mono_field_get_name(mono_field).readUtf8String(),
-  FieldGetValueObject: (mono_field, mono_object, domain = rootDomain) => {
+  FieldGetValueObject: (mono_field, mono_object, domain = getRootDomain()) => {
     return MonoApi.mono_field_get_value_object(domain, mono_field, mono_object)
   },
+  GCHandleFree: handle => MonoApi.mono_gchandle_free(handle),
+  GCHandleGetTarget: handle => MonoApi.mono_gchandle_get_target(handle),
+  GCHandleNew: (mono_object, pinned = true) => MonoApi.mono_gchandle_new(mono_object, pinned ? 1 : 0),
   GetBooleanClass: MonoApi.mono_get_boolean_class,
   GetInt32Class: MonoApi.mono_get_int32_class,
   GetSingleClass: MonoApi.mono_get_single_class,
@@ -64,13 +78,23 @@ const MonoApiHelper = {
   MethodSignature: MonoApi.mono_method_signature,
   ObjectGetClass: MonoApi.mono_object_get_class,
   ObjectGetVirtualMethod: MonoApi.mono_object_get_virtual_method,
-  ObjectNew: (mono_class, domain = rootDomain) => MonoApi.mono_object_new(domain, mono_class),
+  ObjectNew: (mono_class, domain = getRootDomain()) => MonoApi.mono_object_new(domain, mono_class),
   ObjectUnbox: mono_object => MonoApi.mono_object_unbox(mono_object),
   RuntimeInvoke: (mono_method, instance = NULL, args = NULL) => {
-    const exception = NULL
+    const exception = Memory.alloc(Process.pointerSize)
+    exception.writePointer(NULL)
     const result = MonoApi.mono_runtime_invoke(mono_method, instance, args, exception)
 
-    if (!exception.isNull()) throw new Error('Unknown exception happened.');
+    const thrown = exception.readPointer()
+    if (!thrown.isNull()) {
+      let className
+      try {
+        className = MonoApi.mono_class_get_name(MonoApi.mono_object_get_class(thrown)).readUtf8String()
+      } catch (e) {
+        throw new Error('Managed exception thrown (could not read class name, exception object: ' + thrown + ').')
+      }
+      throw new Error('Managed exception thrown: ' + className + ' (exception object: ' + thrown + ').')
+    }
     return result
   },
   SignatureGetParamCount: MonoApi.mono_signature_get_param_count,
@@ -85,13 +109,20 @@ const MonoApiHelper = {
 
     return params
   },
-  StringNew: (str, domain = rootDomain) => MonoApi.mono_string_new(domain, Memory.allocUtf8String(str)),
-  StringToUtf8: mono_string => MonoApi.mono_string_to_utf8(mono_string).readUtf8String(),
+  StringNew: (str, domain = getRootDomain()) => MonoApi.mono_string_new(domain, Memory.allocUtf8String(str)),
+  StringToUtf8: mono_string => {
+    const ptr = MonoApi.mono_string_to_utf8(mono_string)
+    try {
+      return ptr.readUtf8String()
+    } finally {
+      MonoApi.mono_free(ptr)
+    }
+  },
   TypeGetClass: MonoApi.mono_type_get_class,
   TypeGetName: mono_type => MonoApi.mono_type_get_name(mono_type).readUtf8String(),
   TypeGetType: MonoApi.mono_type_get_type,
   TypeGetUnderlyingType: MonoApi.mono_type_get_underlying_type,
-  ValueBox: (mono_class, valuePtr, domain = rootDomain) => MonoApi.mono_value_box(domain, mono_class, valuePtr),
+  ValueBox: (mono_class, valuePtr, domain = getRootDomain()) => MonoApi.mono_value_box(domain, mono_class, valuePtr),
   Intercept: hookManagedMethod
 }
 
@@ -106,10 +137,21 @@ function hookManagedMethod(klass, methodName, callbacks) {
   Interceptor.attach(impl, {...callbacks});
 }
 
-function resolveClassName(className) {
+// Mono expresses nested types as `Outer/Inner` in the class-name argument of
+// mono_class_from_name, with the namespace being only that of the enclosing type
+// (e.g. System.Collections.Generic.Dictionary`2/Entry lives in namespace
+// `System.Collections.Generic`; passing ns `...Generic.Dictionary`2` / name `Entry`
+// returns NULL). An input containing `/` is therefore taken as already
+// nested-type-aware: the namespace is split off the part before the first `/`.
+// Plain inputs split at the last `.`; a name without `.` yields an empty namespace.
+function resolveClassName(name) {
+  const slash = name.indexOf('/')
+  const dot = slash === -1
+    ? name.lastIndexOf('.')
+    : name.substring(0, slash).lastIndexOf('.')
   return {
-    className: className.substring(className.lastIndexOf('.')+1),
-    namespace: className.substring(0, className.lastIndexOf('.'))
+    className: name.substring(dot + 1),
+    namespace: name.substring(0, dot)
   }
 }
 
