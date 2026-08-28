@@ -130,50 +130,18 @@ Two practical options:
 
 ### Unreleased
 
-An audit of this repository turned up 18 issues. Each one was checked against a
-live .NET MAUI 9 app on an arm64 Android device before anything was changed.
-Fifteen are fixed, one is partly fixed, one was left alone on purpose, and one
-turned out not to be a bug at all.
+- `RuntimeInvoke` reports managed exceptions instead of swallowing them.
+- Delegate offsets derive from `Process.pointerSize`, so 32-bit ABIs work.
+- `ClassFromName` handles nested types (`Outer/Inner`).
+- `StringToUtf8` frees its buffer via `mono_free`.
+- GC handle helpers (`GCHandleNew` / `GetTarget` / `Free`) are wired up.
+- Runtime discovery covers more library names and falls back to a module sweep.
+- A missing root domain at import raises a catchable error instead of crashing.
+- Zero runtime dependencies — `frida-ex-nativefunction` is inlined.
+- `"type": "module"`, upstream MIT notices in `LICENSE`, LF line endings.
 
-Fixed:
-
-- `RuntimeInvoke` no longer swallows managed exceptions. It passed `NULL` as the
-  exception out-parameter and then checked `NULL.isNull()`, which is always
-  true, so a method that threw looked exactly like one that returned null. It
-  now allocates a real slot and throws with the exception's class name.
-- Delegate offsets are derived from `Process.pointerSize` instead of being
-  hardcoded for 64-bit, so 32-bit ABIs work. The field order was confirmed at
-  runtime, not from memory — the values in the code were already right.
-- `ClassFromName` handles nested types. It used to split on the last dot, which
-  gives Mono a namespace it rejects.
-- `StringToUtf8` frees its buffer. It leaked on every call, and `g_free` — the
-  function the table expected to free it — is not exported by the Mono runtime
-  at all. `mono_free` is, and is now wired up.
-- GC handles work. `mono_gchandle_new`, `_get_target` and `_free` had no
-  signatures, so callers could not pin a managed object across a collection.
-- Runtime discovery knows more library names and, failing those, sweeps every
-  mapped module. The old fallback searched the global symbol scope, which
-  Android never populates for the Mono runtime.
-- Importing the library can no longer crash the process. If the runtime is
-  mapped but has no root domain yet, you get a catchable JS error instead of
-  `mono_thread_attach(NULL)`.
-- Zero runtime dependencies. `frida-ex-nativefunction` is inlined; its
-  module-load-time `global.ExNativeFunction` assignment threw on Frida 17.
-- `package.json` declares `"type": "module"`, `LICENSE` carries the upstream
-  notices instead of a dangling path, and `src/mono-api.js` is normalised to LF.
-- The MAUI string helpers are aliases now, not copies.
-
-Not fixed, on purpose:
-
-- Installing from git still needs `--allow-git=root` (see Install above). That
-  is a distribution decision, not a bug.
-- Importing still has side effects. An explicit `init()` would fix that
-  properly, but it breaks the API, so the constraint is documented instead.
-
-Not a bug:
-
-- `module.findExportByName()` is current Frida 17 API. Only the static
-  `Module.findExportByName()` was removed.
+Still open: installing from git needs `--allow-git=root`, and importing has
+side effects (see *Load-time requirements*).
 
 ## Credits
 
