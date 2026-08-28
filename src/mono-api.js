@@ -1,4 +1,4 @@
-import ExNativeFunction from 'frida-ex-nativefunction'
+import ExNativeFunction from './ex-native-function'
 import monoModule from './mono-module'
 
 let MonoApi = {
@@ -17,7 +17,7 @@ let MonoApi = {
   mono_assemblies_init: null,
   mono_assembly_close: null,
   mono_assembly_fill_assembly_name: null,
-  mono_assembly_foreach: ['int', ['pointer', 'pointer']],
+  mono_assembly_foreach: ['void', ['pointer', 'pointer']],
   mono_assembly_get_assemblyref: null,
   mono_assembly_get_image: ['pointer', ['pointer']],
   mono_assembly_get_main: null,
@@ -254,6 +254,7 @@ let MonoApi = {
   mono_field_static_set_value: null,
   mono_file_map: null,
   mono_file_unmap: null,
+  mono_free: ['void', ['pointer']],
   mono_free_method: null,
   mono_free_verify_list: null,
   mono_g_hash_table_destroy: null,
@@ -282,10 +283,10 @@ let MonoApi = {
   mono_gc_wbarrier_set_arrayref: null,
   mono_gc_wbarrier_set_field: null,
   mono_gc_wbarrier_value_copy: null,
-  mono_gchandle_free: null,
-  mono_gchandle_get_target: null,
+  mono_gchandle_free: ['void', ['uint32']],
+  mono_gchandle_get_target: ['pointer', ['uint32']],
   mono_gchandle_is_in_domain: null,
-  mono_gchandle_new: null,
+  mono_gchandle_new: ['uint32', ['pointer', 'int']],
   mono_gchandle_new_weakref: null,
   mono_get_array_class: null,
   mono_get_boolean_class: ['pointer'],
@@ -798,11 +799,19 @@ Object.keys(MonoApi).map(exportName => {
     const addr = monoModule.findExportByName(exportName)
     MonoApi[exportName] = !addr
       ? () => { throw new Error('Export not found: ' + exportName) }
-      : MonoApi[exportName] = new ExNativeFunction(addr, ...MonoApi[exportName])
+      : new ExNativeFunction(addr, ...MonoApi[exportName])
   }
 })
 
-MonoApi.mono_thread_attach(MonoApi.mono_get_root_domain()) // Make sure we are attached to mono.
+// Make sure we are attached to mono — but only when a root domain exists. A
+// mapped runtime without a domain (mono_jit_init not run yet) makes
+// mono_get_root_domain() return NULL, and mono_thread_attach(NULL) is a native
+// crash rather than a catchable JS error, so bail out with a recoverable throw.
+const rootDomain = MonoApi.mono_get_root_domain()
+if (rootDomain.isNull()) {
+  throw new Error('The Mono runtime module is mapped but the root domain does not exist yet (mono_jit_init has not run). Delay importing this module until the runtime is initialised.')
+}
+MonoApi.mono_thread_attach(rootDomain)
 MonoApi.module = monoModule; // Expose the module object.
 
 export default MonoApi

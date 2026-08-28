@@ -5,9 +5,7 @@
   "author": "ymuuuu",
   "license": "MIT",
   "main": "src/index.js",
-  "dependencies": {
-    "frida-ex-nativefunction": "^0.1.2"
-  },
+  "type": "module",
   "keywords": [
     "frida",
     "mono",
